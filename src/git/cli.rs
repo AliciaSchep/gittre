@@ -14,12 +14,49 @@ use anyhow::{Context, Result, bail};
 use crate::git::diff::{DiffLine, DiffResult, FileDiff, FileStatus, Hunk};
 use crate::git::scope::MAX_CONTENT_FILE_SIZE;
 
-fn git(workdir: &Path) -> Command {
+/// Only paths cross the thread boundary for the concurrent status scan.
+#[derive(Clone, Copy)]
+pub struct Worktree<'a> {
+    root: &'a Path,
+    git_dir: &'a Path,
+    common: &'a Path,
+}
+
+impl<'a> Worktree<'a> {
+    pub fn new(repo: &'a git2::Repository) -> Option<Self> {
+        Some(Self {
+            root: repo.workdir()?,
+            git_dir: repo.path(),
+            common: repo.commondir(),
+        })
+    }
+}
+
+fn git(workdir: Worktree<'_>, subcommand: &str) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
-        .arg(workdir)
+        .arg(workdir.root)
         // Emit non-ASCII paths raw instead of quoted/escaped.
-        .args(["-c", "core.quotepath=false"]);
+        .args(["-c", "core.quotepath=false", subcommand]);
+    // Git resolves relative environment paths after -C. Use the absolute
+    // paths already resolved by the opener, including the private gitdir.
+    if std::env::var_os("GIT_DIR").is_some() {
+        // Inspect gitlink revisions, but don't run status inside a submodule
+        // whose own Git directory and command configuration are unpinned.
+        cmd.arg("--ignore-submodules=dirty")
+            .env("GIT_DIR", workdir.git_dir)
+            .env("GIT_COMMON_DIR", workdir.common)
+            .env("GIT_WORK_TREE", workdir.root);
+    }
+    cmd
+}
+
+fn diff_command(workdir: Worktree<'_>, staged: bool) -> Command {
+    let mut cmd = git(workdir, "diff");
+    cmd.args(["--no-color", "--no-ext-diff", "--no-textconv", "-M", "-p"]);
+    if staged {
+        cmd.arg("--cached");
+    }
     cmd
 }
 
@@ -37,17 +74,13 @@ fn run(mut cmd: Command, what: &str) -> Result<String> {
 }
 
 /// Working tree + index vs HEAD (untracked included), or index vs HEAD.
-pub fn load_worktree(workdir: &Path, staged: bool) -> Result<DiffResult> {
+pub fn load_worktree(workdir: Worktree<'_>, staged: bool) -> Result<DiffResult> {
     // `git diff` and the untracked scan are independent processes; run them
     // concurrently so the load costs max(diff, status) instead of the sum.
     let (patch, untracked) = std::thread::scope(|scope| {
         let untracked_handle = (!staged).then(|| scope.spawn(|| untracked_files(workdir)));
         let t = std::time::Instant::now();
-        let mut cmd = git(workdir);
-        cmd.args(["diff", "--no-color", "--no-ext-diff", "-M", "-p"]);
-        if staged {
-            cmd.arg("--cached");
-        }
+        let mut cmd = diff_command(workdir, staged);
         cmd.arg("HEAD");
         let patch = run(cmd, "diff");
         crate::app::debug_log(&format!("cli phase: git diff {:?}", t.elapsed()));
@@ -93,14 +126,14 @@ pub fn load_worktree(workdir: &Path, staged: bool) -> Result<DiffResult> {
 }
 
 /// One file's diff, for expanding a large stub.
-pub fn load_worktree_file(workdir: &Path, staged: bool, path: &str) -> Result<FileDiff> {
+pub fn load_worktree_file(workdir: Worktree<'_>, staged: bool, path: &str) -> Result<FileDiff> {
     load_worktree_file_with_context(workdir, staged, path, None, 3)
 }
 
 /// One file with an explicit unified-context width. Used by inline full-file
 /// expansion without paying for another untracked scan.
 pub fn load_worktree_file_with_context(
-    workdir: &Path,
+    workdir: Worktree<'_>,
     staged: bool,
     path: &str,
     old_path: Option<&str>,
@@ -108,14 +141,10 @@ pub fn load_worktree_file_with_context(
 ) -> Result<FileDiff> {
     // Untracked files aren't in `git diff`; synthesize from disk.
     if !staged && is_untracked(workdir, path)? {
-        return untracked_file(workdir, path, u64::MAX);
+        return untracked_file(workdir.root, path, u64::MAX);
     }
-    let mut cmd = git(workdir);
-    cmd.args(["diff", "--no-color", "--no-ext-diff", "-M", "-p"]);
+    let mut cmd = diff_command(workdir, staged);
     cmd.arg(format!("--unified={context_lines}"));
-    if staged {
-        cmd.arg("--cached");
-    }
     cmd.args(["HEAD", "--"]);
     if let Some(old_path) = old_path.filter(|old_path| *old_path != path) {
         cmd.arg(old_path);
@@ -131,11 +160,11 @@ pub fn load_worktree_file_with_context(
 /// (uncommitted, staged) changed-entry counts from one status scan. Fully
 /// untracked directories count as one collapsed entry, matching the initial
 /// review stream and preserving git's untracked-cache acceleration.
-pub fn worktree_counts(workdir: &Path) -> Result<(usize, usize)> {
+pub fn worktree_counts(workdir: Worktree<'_>) -> Result<(usize, usize)> {
     let out = run(
         {
-            let mut cmd = git(workdir);
-            cmd.args(["status", "--porcelain", "-z", "--untracked-files=normal"]);
+            let mut cmd = git(workdir, "status");
+            cmd.args(["--porcelain", "-z", "--untracked-files=normal"]);
             cmd
         },
         "status",
@@ -154,11 +183,11 @@ pub fn worktree_counts(workdir: &Path) -> Result<(usize, usize)> {
     Ok((uncommitted, staged))
 }
 
-fn is_untracked(workdir: &Path, path: &str) -> Result<bool> {
+fn is_untracked(workdir: Worktree<'_>, path: &str) -> Result<bool> {
     let out = run(
         {
-            let mut cmd = git(workdir);
-            cmd.args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])
+            let mut cmd = git(workdir, "status");
+            cmd.args(["--porcelain", "-z", "--untracked-files=all", "--"])
                 .arg(path);
             cmd
         },
@@ -178,12 +207,12 @@ const UNTRACKED_INLINE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// fully-untracked directories come back collapsed as one entry (this is
 /// also the only mode git's untracked cache accelerates). Directories show
 /// as expandable stubs; loose files inline their content below the budget.
-fn untracked_files(workdir: &Path) -> Result<Vec<FileDiff>> {
+fn untracked_files(workdir: Worktree<'_>) -> Result<Vec<FileDiff>> {
     let t = std::time::Instant::now();
     let out = run(
         {
-            let mut cmd = git(workdir);
-            cmd.args(["status", "--porcelain", "-z", "--untracked-files=normal"]);
+            let mut cmd = git(workdir, "status");
+            cmd.args(["--porcelain", "-z", "--untracked-files=normal"]);
             cmd
         },
         "status",
@@ -208,7 +237,7 @@ fn untracked_files(workdir: &Path) -> Result<Vec<FileDiff>> {
         } else {
             MAX_CONTENT_FILE_SIZE as u64
         };
-        let file = untracked_file(workdir, &path, cap)?;
+        let file = untracked_file(workdir.root, &path, cap)?;
         inlined_bytes += if file.large { 0 } else { file.byte_size };
         files.push(file);
     }
@@ -238,11 +267,11 @@ fn untracked_dir_stub(dir: &str) -> FileDiff {
 
 /// Expand a collapsed untracked directory: list its files (scoped scan is
 /// cheap) and inline their contents under the usual budget.
-pub fn load_untracked_dir(workdir: &Path, dir: &str) -> Result<Vec<FileDiff>> {
+pub fn load_untracked_dir(workdir: Worktree<'_>, dir: &str) -> Result<Vec<FileDiff>> {
     let out = run(
         {
-            let mut cmd = git(workdir);
-            cmd.args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])
+            let mut cmd = git(workdir, "status");
+            cmd.args(["--porcelain", "-z", "--untracked-files=all", "--"])
                 .arg(dir);
             cmd
         },
@@ -261,7 +290,7 @@ pub fn load_untracked_dir(workdir: &Path, dir: &str) -> Result<Vec<FileDiff>> {
         } else {
             MAX_CONTENT_FILE_SIZE as u64
         };
-        let file = untracked_file(workdir, &path, cap)?;
+        let file = untracked_file(workdir.root, &path, cap)?;
         inlined_bytes += if file.large { 0 } else { file.byte_size };
         files.push(file);
     }
@@ -618,11 +647,14 @@ index 000..333
     #[test]
     fn worktree_counts_collapses_fully_untracked_directories() {
         let dir = tempfile::tempdir().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
         fs::create_dir(dir.path().join("generated")).unwrap();
         fs::write(dir.path().join("generated/one.txt"), "one\n").unwrap();
         fs::write(dir.path().join("generated/two.txt"), "two\n").unwrap();
 
-        assert_eq!(worktree_counts(dir.path()).unwrap(), (1, 0));
+        assert_eq!(
+            worktree_counts(Worktree::new(&repo).unwrap()).unwrap(),
+            (1, 0)
+        );
     }
 }

@@ -411,7 +411,7 @@ pub struct App {
     overlay: Option<Overlay>,
     error: Option<String>,
     quit: bool,
-    events: Receiver<AppEvent>,
+    events: Receiver<Result<AppEvent>>,
     loader: Sender<LoadRequest>,
     /// Monotonic id pairing reload requests with responses.
     seq: u64,
@@ -485,10 +485,17 @@ pub fn debug_log(msg: &str) {
 impl App {
     /// `initial`: a scope pre-resolved (and validated) from CLI flags. Its
     /// diff loads on the background thread; the TUI appears immediately.
-    pub fn new(repo: Repository, initial: Option<Scope>, store: CommentStore) -> Self {
+    pub fn new(
+        repo: Repository,
+        initial: Option<Scope>,
+        store: CommentStore,
+        mut location: crate::git::Location,
+    ) -> Self {
         let (event_tx, events) = channel();
-        let loader_path = repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf();
-        let loader = spawn_loader(loader_path, event_tx);
+        if let crate::git::Location::Discover(path) = &mut location {
+            *path = repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf();
+        }
+        let loader = spawn_loader(location, event_tx);
         let screen = Screen::Picker(build_picker_skeleton(&repo));
         let mut app = App {
             repo,
@@ -535,7 +542,7 @@ impl App {
                 }
             }
             while let Ok(app_event) = self.events.try_recv() {
-                self.on_app_event(app_event);
+                self.on_app_event(app_event?);
             }
             if let Some((path, line)) = self.pending_editor.take() {
                 self.run_editor(terminal, &path, line);

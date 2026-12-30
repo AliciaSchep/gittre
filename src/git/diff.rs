@@ -106,7 +106,7 @@ fn delta_status(delta: Delta) -> FileStatus {
 pub fn load(repo: &Repository, scope: &super::scope::Scope) -> Result<DiffResult> {
     use super::scope::Scope;
     if let (Some(workdir), Some(staged)) = (
-        repo.workdir(),
+        super::cli::Worktree::new(repo),
         match scope {
             Scope::Uncommitted => Some(false),
             Scope::Staged => Some(true),
@@ -137,7 +137,7 @@ pub fn load(repo: &Repository, scope: &super::scope::Scope) -> Result<DiffResult
 pub fn load_file(repo: &Repository, scope: &super::scope::Scope, path: &str) -> Result<FileDiff> {
     use super::scope::Scope;
     if let (Some(workdir), Some(staged)) = (
-        repo.workdir(),
+        super::cli::Worktree::new(repo),
         match scope {
             Scope::Uncommitted => Some(false),
             Scope::Staged => Some(true),
@@ -177,7 +177,7 @@ pub fn load_file_full_context(
     const FULL_CONTEXT_LINES: u32 = MAX_INLINE_BYTES as u32;
 
     let mut file = if let (Some(workdir), Some(staged)) = (
-        repo.workdir(),
+        super::cli::Worktree::new(repo),
         match scope {
             Scope::Uncommitted => Some(false),
             Scope::Staged => Some(true),

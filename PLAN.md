@@ -191,6 +191,26 @@ channel that the UI loop drains between terminal events. Generation ids reject
 stale work. Capped commit/base pickers remain synchronous; diff computation
 never runs on the UI thread.
 
+**Repository location** — A host reviewing a writable checkout can pin the
+private Git directory with `GIT_DIR`. Resolve paths once relative to `-C`.
+Both threads open that directory directly, verify any supplied
+`GIT_COMMON_DIR` against its metadata, and set the workdir in memory
+from `GIT_WORK_TREE`. If omitted, non-bare repositories use the directory
+after `-C` and bare repositories stay bare. Pass the same absolute paths to
+Git. libgit2 may check ownership of the checkout’s `.git` file, but that file
+cannot select the repository or its config. Invalid pins fail. Without
+`GIT_DIR`, keep discovery. Hosts should clear other Git overrides such as
+`GIT_INDEX_FILE` and `GIT_OBJECT_DIRECTORY` because only the CLI honors them.
+
+Pinned Git diff and status commands use `--ignore-submodules=dirty` to
+retain gitlink changes while skipping uncommitted changes inside submodules.
+Inspecting those changes could run commands from a redirected submodule’s
+config. The libgit2 fallback uses its own in-process submodule checks.
+
+Worktree diffs disable textconv alongside external diff so review and inline
+expansion show the actual patch or a binary marker. Keep Git’s configured
+filters and fsmonitor for normal worktree semantics and performance.
+
 **Performance guardrails** — diff lines are rendered virtualized (only the
 visible window is styled), syntax highlighting is per-visible-line with a
 cache, and files above a size threshold start collapsed with a "press ⏎ to

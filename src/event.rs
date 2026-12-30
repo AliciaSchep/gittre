@@ -1,13 +1,12 @@
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use git2::Repository;
 
 use crate::git::diff::{self, DiffResult};
 use crate::git::scope::{self, Scope};
+use crate::git::{Location, cli::Worktree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileLoadKind {
@@ -122,12 +121,16 @@ fn retain_newest_generation(
 }
 
 /// Spawn the background loader. git2 handles can't be shared across threads,
-/// so the worker discovers its own from the same path.
-pub fn spawn_loader(repo_path: PathBuf, events: Sender<AppEvent>) -> Sender<LoadRequest> {
+/// so the worker opens its own handle at the same location.
+pub fn spawn_loader(location: Location, events: Sender<Result<AppEvent>>) -> Sender<LoadRequest> {
     let (req_tx, req_rx): (Sender<LoadRequest>, Receiver<LoadRequest>) = channel();
     thread::spawn(move || {
-        let Ok(repo) = Repository::discover(&repo_path) else {
-            return;
+        let repo = match location.open() {
+            Ok(repo) => repo,
+            Err(error) => {
+                let _ = events.send(Err(error));
+                return;
+            }
         };
         while let Ok(first) = req_rx.recv() {
             // Coalesce a burst down to the newest request of each kind and
@@ -159,7 +162,7 @@ pub fn spawn_loader(repo_path: PathBuf, events: Sender<AppEvent>) -> Sender<Load
                     diff,
                     took: start.elapsed(),
                 };
-                if events.send(event).is_err() {
+                if events.send(Ok(event)).is_err() {
                     return; // app is gone
                 }
             }
@@ -178,8 +181,7 @@ pub fn spawn_loader(repo_path: PathBuf, events: Sender<AppEvent>) -> Sender<Load
                 let files = match kind {
                     FileLoadKind::Stub {
                         untracked_dir: true,
-                    } => repo
-                        .workdir()
+                    } => Worktree::new(&repo)
                         .ok_or_else(|| anyhow::anyhow!("no working directory"))
                         .and_then(|wd| crate::git::cli::load_untracked_dir(wd, &path)),
                     FileLoadKind::Stub {
@@ -197,7 +199,7 @@ pub fn spawn_loader(repo_path: PathBuf, events: Sender<AppEvent>) -> Sender<Load
                     kind,
                     files,
                 };
-                if events.send(event).is_err() {
+                if events.send(Ok(event)).is_err() {
                     return;
                 }
             }
@@ -205,8 +207,7 @@ pub fn spawn_loader(repo_path: PathBuf, events: Sender<AppEvent>) -> Sender<Load
             if let Some(LoadRequest::Counts { seq }) = counts_req {
                 // One `git status` gives both worktree counts (fast even on
                 // huge repos when fsmonitor is on); libgit2 as fallback.
-                let (uncommitted, staged) = repo
-                    .workdir()
+                let (uncommitted, staged) = Worktree::new(&repo)
                     .and_then(|wd| crate::git::cli::worktree_counts(wd).ok())
                     .unwrap_or_else(|| {
                         (
@@ -224,7 +225,7 @@ pub fn spawn_loader(repo_path: PathBuf, events: Sender<AppEvent>) -> Sender<Load
                         (branch, scope::file_count_fast(&repo, &scope))
                     }),
                 };
-                if events.send(AppEvent::Counts { seq, counts }).is_err() {
+                if events.send(Ok(AppEvent::Counts { seq, counts })).is_err() {
                     return;
                 }
             }

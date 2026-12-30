@@ -90,13 +90,31 @@ gittre export            # markdown to stdout
 gittre export -o rev.md  # or to a file
 ```
 
-Comments live in `.git/gittre/comments.json` — never in your working tree.
+Comments live in `<gitdir>/gittre/comments.json`. Each linked worktree has
+its own private Git directory and comment store.
 Extra unchanged lines revealed by inline full-file expansion are available for
 reading, searching, and copying, but comments stay anchored to the original
 review diff.
 
 ## Notes
 
+- Hosts can pin a checkout by setting `GIT_DIR` to its private Git directory,
+  `GIT_COMMON_DIR` to its shared Git directory and `GIT_WORK_TREE` to the
+  checkout root. Use trusted absolute paths. Relative values resolve from
+  `-C` (defaulting to the current directory). Always set `GIT_WORK_TREE`
+  for a checkout. Otherwise non-bare repositories use that launch directory
+  and bare repositories stay bare.
+- With `GIT_DIR` set, Gittre skips discovery and rejects a conflicting common
+  directory. libgit2 may check ownership of the checkout’s `.git` file, but
+  the file cannot select the repository or its config. Hosts should clear
+  other Git overrides such as `GIT_INDEX_FILE` and `GIT_OBJECT_DIRECTORY`
+  because Git subprocesses inherit them and libgit2 ignores them.
+- Pinned Git diffs and counts show submodule commit changes but skip
+  uncommitted changes inside submodules to avoid running commands from
+  submodule configuration.
+- Diffs skip external diff and textconv commands. Files that use textconv
+  appear as raw or binary diffs. Git can still run configured filters and
+  fsmonitor commands.
 - Syntax highlighting needs a truecolor terminal (`COLORTERM=truecolor`);
   otherwise plain diff colors are used.
 - Copy uses the desktop clipboard when available and falls back to OSC 52 in

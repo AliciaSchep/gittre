@@ -86,8 +86,8 @@ enum Command {
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    let repo = git2::Repository::discover(&args.repo)
-        .with_context(|| format!("not a git repository: {}", args.repo.display()))?;
+    let location = git::Location::from_env(args.repo.clone())?;
+    let repo = location.open()?;
 
     if let Some(Command::Export { output }) = &args.command {
         let store = comments::CommentStore::load(&repo)?;
@@ -137,7 +137,7 @@ fn main() -> Result<()> {
         );
         prev_hook(info);
     }));
-    let result = app::App::new(repo, initial, store).run(&mut terminal);
+    let result = app::App::new(repo, initial, store, location).run(&mut terminal);
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
         ratatui::crossterm::event::DisableMouseCapture,
