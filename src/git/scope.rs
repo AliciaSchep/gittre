@@ -451,7 +451,7 @@ pub fn file_content(repo: &Repository, scope: &Scope, path: &str) -> Result<(Str
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut file = options.open(&full).ok()?;
+        let file = options.open(&full).ok()?;
         if !file.metadata().ok()?.is_file() {
             return Some((
                 "[non-regular file; contents not read]".into(),
