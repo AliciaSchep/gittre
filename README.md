@@ -11,18 +11,19 @@ multi-file diff stream), and [tuicr](https://github.com/agavra/tuicr)
 
 ## Install
 
-Prebuilt macOS binaries are attached to
-[GitHub Releases](https://github.com/AliciaSchep/gittre/releases), along with
-a shell installer:
+On **Apple Silicon Macs**, the installer downloads the archive from
+[GitHub Releases](https://github.com/AliciaSchep/gittre/releases), verifies
+its SHA-256 checksum, and installs `gittre` in `$CARGO_HOME/bin` (by default
+`~/.cargo/bin`):
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/AliciaSchep/gittre/releases/latest/download/gittre-installer.sh | sh
 ```
 
-Or build from source:
+On Intel Macs or to build from source, run this from a checkout with Rust installed:
 
 ```sh
-cargo install --path .
+cargo install --locked --path .
 ```
 
 ## Use

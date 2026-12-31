@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+install_gittre() {
+    if [ "$(uname -s)" != Darwin ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+        echo 'The prebuilt gittre binary requires Apple Silicon macOS. See the README to build from source.' >&2
+        exit 1
+    fi
+
+    bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+    mkdir -p "$bin"
+    if [ -d "$bin/gittre" ]; then
+        echo "Cannot replace directory $bin/gittre" >&2
+        exit 1
+    fi
+    tmp=$(mktemp -d "$bin/.gittre.XXXXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+
+    archive=gittre-aarch64-apple-darwin.tar.gz
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+        "https://github.com/AliciaSchep/gittre/releases/download/@TAG@/$archive" \
+        -o "$tmp/$archive"
+    (cd "$tmp" && printf '%s  %s\n' '@SHA256@' "$archive" | shasum -a 256 -c -)
+    tar -xOzf "$tmp/$archive" gittre > "$tmp/gittre"
+    chmod 755 "$tmp/gittre"
+    mv -f "$tmp/gittre" "$bin/gittre"
+    echo "Installed gittre @TAG@ to $bin/gittre"
+    case ":$PATH:" in
+        *":$bin:"*) ;;
+        *) echo "Add $bin to your PATH to run gittre." ;;
+    esac
+}
+
+install_gittre

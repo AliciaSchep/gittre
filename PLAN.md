@@ -12,6 +12,10 @@ Commenting + markdown export is the product differentiator: comments persist
 outside the worktree, follow code as it moves, render inline, and can be
 previewed or exported as markdown.
 
+Release scope: ship a prebuilt Apple Silicon macOS archive, SHA-256 checksum,
+and shell installer through a repository-maintained GitHub Actions workflow.
+Intel Macs use a source build.
+
 ## 1. Product scope
 
 **In scope**

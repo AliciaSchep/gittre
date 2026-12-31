@@ -147,22 +147,22 @@ Before committing: `cargo fmt && cargo clippy --all-targets && cargo test`
 
 ## Releasing
 
-Releases are handled by [cargo-dist](https://opensource.axo.dev/cargo-dist/)
-(config in `dist-workspace.toml`; generated workflow in
-`.github/workflows/release.yml` — regenerate with `dist generate` after
-config changes, never hand-edit it). Targets: macOS arm64 + x86_64, plus a
-shell installer. To cut a release:
+Maintain `.github/workflows/release.yml` and `dev/gittre-installer.sh.in`
+directly. The read-only build job packages the Apple Silicon binary, its
+SHA-256 checksum and a shell installer pinned to that version and digest.
+Only the publish job can write releases. Keep it free of checkout and build
+steps and never execute the downloaded artifacts there.
+
+To release, bump the package version in Cargo.toml, update Cargo.lock,
+commit and push. Tag that commit with the matching version, for example:
 
 ```sh
-# 1. bump version in Cargo.toml, commit
-# 2. tag and push — the tag triggers the release workflow
 git tag v0.2.0
-git push && git push --tags
+git push origin v0.2.0
 ```
 
-CI builds the artifacts and attaches them to a GitHub Release. Verify config
-changes locally with `dist plan` (what would ship) and `dist build` (real
-host-arch artifacts in `target/distrib/`).
+For a local Apple Silicon build, run
+`cargo build --locked --profile dist --target aarch64-apple-darwin --bin gittre`.
 
 ## Deferred by explicit decision (don't re-litigate, ask first)
 
