@@ -1,3 +1,5 @@
+use std::io::Read;
+
 use anyhow::{Context, Result, anyhow};
 use git2::{DiffOptions, Oid, Repository};
 
@@ -420,12 +422,56 @@ pub fn commit_scope(repo: &Repository, rev: &str) -> Result<Scope> {
 pub fn file_content(repo: &Repository, scope: &Scope, path: &str) -> Result<(String, String)> {
     let from_disk = || -> Option<(String, String)> {
         let full = repo.workdir()?.join(path);
-        std::fs::read(&full).ok().map(|bytes| {
-            (
-                String::from_utf8_lossy(&bytes).into_owned(),
+        let metadata = std::fs::symlink_metadata(&full).ok()?;
+        let file_type = metadata.file_type();
+        if file_type.is_symlink() {
+            let target = std::fs::read_link(&full).ok()?;
+            let target: String = target.to_string_lossy().escape_debug().collect();
+            return Some((format!("symlink -> {target}"), "working tree".into()));
+        }
+        if !file_type.is_file() {
+            return Some((
+                "[non-regular file; contents not read]".into(),
                 "working tree".into(),
-            )
-        })
+            ));
+        }
+
+        let cap = MAX_CONTENT_FILE_SIZE as u64;
+        if metadata.len() > cap {
+            return Some((
+                format!("[file exceeds the {cap}-byte preview limit; contents not read]"),
+                "working tree".into(),
+            ));
+        }
+
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(&full).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return Some((
+                "[non-regular file; contents not read]".into(),
+                "working tree".into(),
+            ));
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(cap.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > cap {
+            return Some((
+                format!("[file exceeds the {cap}-byte preview limit; contents not read]"),
+                "working tree".into(),
+            ));
+        }
+        Some((
+            String::from_utf8_lossy(&bytes).into_owned(),
+            "working tree".into(),
+        ))
     };
     let from_tree = |tree: &git2::Tree, label: String| -> Option<(String, String)> {
         let entry = tree.get_path(std::path::Path::new(path)).ok()?;

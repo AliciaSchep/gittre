@@ -6,6 +6,8 @@
 //! tree (uncommitted, staged) and parse unified diff output; object-database
 //! scopes (commit/branch/range) stay on libgit2, where it's fast.
 
+use std::fs::{File, OpenOptions};
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
@@ -202,6 +204,7 @@ fn is_untracked(workdir: Worktree<'_>, path: &str) -> Result<bool> {
 /// stub (Enter loads it), so a sea of untracked files can't dominate loads.
 const UNTRACKED_INLINE_MAX_FILES: usize = 200;
 const UNTRACKED_INLINE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const UNTRACKED_READ_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Untracked files and directories, git-status style: `normal` mode, so
 /// fully-untracked directories come back collapsed as one entry (this is
@@ -302,7 +305,9 @@ pub fn load_untracked_dir(workdir: Worktree<'_>, dir: &str) -> Result<Vec<FileDi
 
 fn untracked_file(workdir: &Path, path: &str, cap: u64) -> Result<FileDiff> {
     let full = workdir.join(path);
-    let byte_size = std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+    let metadata = std::fs::symlink_metadata(&full)
+        .with_context(|| format!("reading untracked file metadata for '{}'", full.display()))?;
+    let byte_size = metadata.len();
     let mut file = FileDiff {
         path: path.to_string(),
         old_path: None,
@@ -316,10 +321,40 @@ fn untracked_file(workdir: &Path, path: &str, cap: u64) -> Result<FileDiff> {
         additions: 0,
         deletions: 0,
     };
+
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        let target = std::fs::read_link(&full)
+            .with_context(|| format!("reading symlink target for '{}'", full.display()))?;
+        let target: String = target.to_string_lossy().escape_debug().collect();
+        let text = format!("symlink -> {target}");
+        file.large = false;
+        file.byte_size = text.len() as u64;
+        append_untracked_line(&mut file, text);
+        return Ok(file);
+    }
+    if !file_type.is_file() {
+        file.binary = true;
+        return Ok(file);
+    }
+
+    let cap = cap.min(UNTRACKED_READ_MAX_BYTES);
+    file.large = byte_size > cap;
     if file.large {
         return Ok(file);
     }
-    let bytes = std::fs::read(&full).unwrap_or_default();
+
+    let mut bytes = Vec::with_capacity(byte_size.min(cap) as usize);
+    open_regular_file(&full)?
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading untracked file '{}'", full.display()))?;
+    if bytes.len() as u64 > cap {
+        file.large = true;
+        file.byte_size = bytes.len() as u64;
+        return Ok(file);
+    }
+    file.byte_size = bytes.len() as u64;
     if bytes.contains(&0) {
         file.binary = true;
         return Ok(file);
@@ -344,6 +379,37 @@ fn untracked_file(workdir: &Path, path: &str, cap: u64) -> Result<FileDiff> {
         });
     }
     Ok(file)
+}
+
+fn open_regular_file(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("opening regular file '{}'", path.display()))?;
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("'{}' is not a regular file", path.display());
+    }
+    Ok(file)
+}
+
+fn append_untracked_line(file: &mut FileDiff, text: String) {
+    file.additions = 1;
+    file.hunks.push(Hunk {
+        header: "@@ -0,0 +1,1 @@".into(),
+        lines: vec![DiffLine {
+            origin: '+',
+            old_lineno: None,
+            new_lineno: Some(1),
+            content: text,
+            expanded_context: false,
+        }],
+    });
 }
 
 /// Parse `git status --porcelain -z` entries into (X, Y, path).
